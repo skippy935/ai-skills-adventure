@@ -23,6 +23,61 @@
     try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {}
   }
 
+  // ---------------------------------------------------------------- learning stats (read by analytics.html)
+
+  var MAX_VISIT_MS = 5 * 60 * 1000;
+  var timer = null;
+
+  function stats() {
+    if (!state.stats) state.stats = { screens: {}, lessons: {}, read: {}, checks: {}, days: [] };
+    return state.stats;
+  }
+
+  function screenStat(key) {
+    var all = stats().screens;
+    return all[key] || (all[key] = { t: 0, v: 0, w: 0, wb: null, m: [] });
+  }
+
+  function logMistake(key, id) {
+    var st = screenStat(key);
+    st.w++;
+    if (st.m.length < 30) st.m.push(id);
+    save();
+  }
+
+  function logSolve(key) {
+    var st = screenStat(key);
+    if (st.wb == null) st.wb = st.w;
+  }
+
+  function stopTimer() {
+    if (!timer || timer.start === null) { timer = null; return; }
+    var spent = Math.min(Date.now() - timer.start, MAX_VISIT_MS);
+    screenStat(timer.key).t += spent;
+    timer = null;
+    save();
+  }
+
+  function startTimer(key) {
+    stopTimer();
+    var s = stats();
+    var today = new Date().toISOString().slice(0, 10);
+    if (s.days.indexOf(today) === -1) s.days.push(today);
+    s.last = Date.now();
+    screenStat(key).v++;
+    timer = { key: key, start: Date.now() };
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      var key = timer && timer.key;
+      stopTimer();
+      if (key) timer = { key: key, start: null };
+    } else if (timer && timer.start === null) {
+      timer.start = Date.now();
+    }
+  });
+
   function t(v) {
     if (v == null) return "";
     if (typeof v === "string") return v;
@@ -77,6 +132,7 @@
   function render() {
     window.onbeforeprint = null;
     stopSpeaking();
+    stopTimer();
     document.documentElement.lang = state.lang;
     document.title = t(C.ui.siteTitle);
     var parts = location.hash.replace(/^#\/?/, "").split("/");
@@ -143,13 +199,14 @@
     speaking = false;
   }
 
-  function readAloudButton(root) {
+  function readAloudButton(root, onUse) {
     if (!speechSupported()) return null;
     var btn = h("button", { class: "btn small ghost read-btn", type: "button" });
     function label() { btn.textContent = speaking ? "⏹ " + t(C.ui.stopReading) : "🔊 " + t(C.ui.readAloud); }
     label();
     btn.addEventListener("click", function () {
       if (speaking) { stopSpeaking(); label(); return; }
+      onUse();
       var text = Array.prototype.map.call(root.querySelectorAll(READ_SELECTOR), function (n) {
         return n.textContent.replace(/[\u2190-\u21FF]/g, "").trim();
       }).filter(Boolean).join(". ");
@@ -265,14 +322,47 @@
         text: t(C.ui.resetProgress),
         onclick: function () {
           if (confirm(t(C.ui.resetConfirm))) {
-            state.done = {}; state.solved = {}; state.teach = {}; state.mySkill = null; state.name = null;
+            state.done = {}; state.solved = {}; state.teach = {}; state.mySkill = null; state.name = null; state.stats = null;
             save(); render();
           }
         }
-      })
+      }),
+      h("p", { class: "share-row" }, [shareButton(), " ", h("a", { class: "link-btn", href: "analytics.html", text: t(C.ui.parentLink) })])
     ]);
 
     app.appendChild(h("div", { class: "home" }, [header, h("main", { class: "tiles" }, tiles), footer]));
+  }
+
+  function reportLink() {
+    var report = {
+      v: 1, at: Date.now(), name: state.name, lang: state.lang,
+      done: state.done, teach: state.teach, mySkill: state.mySkill, stats: stats()
+    };
+    var bytes = new TextEncoder().encode(JSON.stringify(report));
+    var bin = "";
+    bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+    var code = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return new URL("analytics.html#r=" + code, location.href).href;
+  }
+
+  function shareButton() {
+    var btn = h("button", { class: "btn small ghost", type: "button", text: "📤 " + t(C.ui.shareProgress) });
+    btn.addEventListener("click", function () {
+      var url = reportLink();
+      var copied = function () {
+        btn.textContent = "✓ " + t(C.ui.shareCopied);
+        setTimeout(function () { btn.textContent = "📤 " + t(C.ui.shareProgress); }, 2500);
+      };
+      if (navigator.share) {
+        navigator.share({ title: t(C.ui.siteTitle), url: url }).catch(function () {});
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(copied, function () { fallbackCopy(url); copied(); });
+      } else {
+        fallbackCopy(url);
+        copied();
+      }
+    });
+    return btn;
   }
 
   // ---------------------------------------------------------------- lesson
@@ -301,10 +391,18 @@
     }
     function complete() {
       state.solved[key] = true;
+      logSolve(key);
       save();
       setUnlocked(true);
     }
     setUnlocked(!needsWork || !!state.solved[key]);
+
+    if (!stats().lessons[lesson.id]) stats().lessons[lesson.id] = { start: Date.now() };
+    if (isReward) {
+      if (!stats().lessons[lesson.id].end) stats().lessons[lesson.id].end = Date.now();
+    } else {
+      startTimer(key);
+    }
 
     backBtn.addEventListener("click", function () {
       go(si === 0 ? "#/" : "#/lesson/" + li + "/" + (si - 1));
@@ -332,12 +430,15 @@
         repeat: renderRepeat, roles: renderRoles, compare: renderCompare,
         skillmaker: renderSkillMaker, skilltest: renderSkillTest, skillfile: renderSkillFile
       }[screen.type];
-      body = renderer(screen, complete, !!state.solved[key]);
+      body = renderer(screen, complete, function (id) { logMistake(key, id); });
     }
     main.appendChild(body);
 
     if (!isReward) {
-      var rb = readAloudButton(main);
+      var rb = readAloudButton(main, function () {
+        stats().read[lesson.id] = (stats().read[lesson.id] || 0) + 1;
+        save();
+      });
       if (rb) body.insertBefore(h("div", { class: "read-row" }, [rb]), body.firstChild);
     }
 
@@ -393,7 +494,7 @@
 
   // ---------------------------------------------------------------- choice
 
-  function renderChoice(screen, complete, solvedBefore) {
+  function renderChoice(screen, complete, mistake) {
     var kids = screenHead(screen);
     var fb = feedbackBox();
     var options;
@@ -423,7 +524,7 @@
     var finished = false;
 
     var list = h("div", { class: isCards ? "options cards" : "options" });
-    options.forEach(function (opt) {
+    options.forEach(function (opt, optIndex) {
       var content;
       if (opt.card) {
         content = [
@@ -452,6 +553,7 @@
         } else {
           btn.classList.add("wrong");
           btn.disabled = true;
+          mistake(optIndex);
           showFeedback(fb, "kind", (opt.card ? "" : t(C.ui.notQuite) + " ") + t(opt.fb));
           if (navigator.vibrate) navigator.vibrate(60);
         }
@@ -477,7 +579,7 @@
 
   // ---------------------------------------------------------------- place (drag and drop)
 
-  function renderPlace(screen, complete) {
+  function renderPlace(screen, complete, mistake) {
     var kids = screenHead(screen);
     kids.push(h("p", { class: "lead", text: t(screen.intro) }));
     kids.push(h("p", { class: "hint", text: "👆 " + t(C.ui.dragHint) }));
@@ -555,6 +657,7 @@
         void z.el.offsetWidth;
         z.el.classList.add("shake");
         chip.el.classList.remove("dragging");
+        mistake(screen.chips.indexOf(chip.def) + ">" + targetId);
         var msg = t(C.ui.notQuite) + " " + t(chip.def.why);
         if (z.def.hint) msg += " " + t(z.def.hint);
         showFeedback(fb, "kind", msg);
@@ -802,7 +905,7 @@
     return words.filter(function (w) { return w.length >= 4 && stop.indexOf(w) === -1; }).map(function (w) { return w.slice(0, 5); });
   }
 
-  function renderSkillTest(screen, complete) {
+  function renderSkillTest(screen, complete, mistake) {
     var ui = screen.ui;
     var s = mySkill();
     var kids = screenHead(screen);
@@ -846,6 +949,7 @@
           showFeedback(fb, "good", t(ui.match));
           complete();
         } else {
+          if (text !== t(ui.offTopic)) mistake("nomatch");
           chat.appendChild(h("div", { class: "bubble ai meh" }, [h("span", { class: "ai-tag", text: "🤖 AI" }), document.createTextNode("🤔 …")]));
           showFeedback(fb, "kind", t(ui.noMatch));
         }
@@ -977,6 +1081,7 @@
       langToggle()
     ]);
 
+    startTimer("teach");
     var main = h("main", { class: "screen teach-screen", tabindex: "-1" });
     var intro = h("div", { class: "card" }, [
       h("div", { class: "big-emoji", "aria-hidden": "true", text: "🎓" }),
@@ -1087,7 +1192,11 @@
 
     var result = h("div", { class: "check-result", "aria-live": "polite" });
     var checkBtn = h("button", { class: "btn small", type: "button", text: "🔍 " + t(T.check) });
-    checkBtn.addEventListener("click", function () { showCheck(c, area.value, result); });
+    checkBtn.addEventListener("click", function () {
+      stats().checks[c.id] = (stats().checks[c.id] || 0) + 1;
+      save();
+      showCheck(c, area.value, result);
+    });
 
     return h("section", { class: "card teach-card", style: "--accent:" + lesson.color }, [
       h("div", { class: "teach-head" }, [

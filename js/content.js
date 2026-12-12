@@ -57,7 +57,10 @@ window.COURSE = {
     nameSkip: { en: "Skip", de: "Überspringen" },
     hiName: { en: "Hi, {name}! 👋", de: "Hallo, {name}! 👋" },
     changeName: { en: "Change name", de: "Name ändern" },
-    lessonDoneName: { en: "Great job, {name}!", de: "Super gemacht, {name}!" }
+    lessonDoneName: { en: "Great job, {name}!", de: "Super gemacht, {name}!" },
+    shareProgress: { en: "Send my progress", de: "Fortschritt schicken" },
+    shareCopied: { en: "Link copied, send it on!", de: "Link kopiert, schick ihn weiter!" },
+    parentLink: { en: "For grown-ups: progress report", de: "Für Erwachsene: Lernbericht" }
   },
 
   lessons: [
